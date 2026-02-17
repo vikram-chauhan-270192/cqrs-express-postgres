@@ -1,0 +1,141 @@
+version: "3.9"
+
+services:
+  command-db:
+    image: postgres:16
+    container_name: command-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: command_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - command_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d command_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  query-db:
+    image: postgres:16
+    container_name: query-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: query_db
+    ports:
+      - "5434:5432"
+    volumes:
+      - query_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d query_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: kafka-cqrs
+    ports:
+      - "9092:9092"
+    environment:
+      # KRaft mode
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+
+      # Listeners
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      # Single-node cluster configs
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      # Required
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    healthcheck:
+      test: ["CMD-SHELL", "cub kafka-ready -b localhost:9092 1 20"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+  command-service:
+    build: ./command-service
+    container_name: command-service
+    environment:
+      PORT: 4000
+      PGHOST: command-db
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: command_db
+      KAFKA_BROKER: kafka:9092
+      KAFKA_CLIENT_ID: command-service
+      KAFKA_TOPIC: user-events
+      KAFKAJS_NO_PARTITIONER_WARNING: 1
+    depends_on:
+      command-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      - "4000:4000"
+
+  query-service:
+    build: ./query-service
+    container_name: query-service
+    environment:
+      PORT: 5001
+      PGHOST: query-db
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: query_db
+    depends_on:
+      query-db:
+        condition: service_healthy
+    ports:
+      - "5001:5001"
+
+  projection-worker:
+    build: ./projection-worker
+    container_name: projection-worker
+    environment:
+      QUERY_PGHOST: query-db
+      QUERY_PGPORT: 5432
+      QUERY_PGUSER: postgres
+      QUERY_PGPASSWORD: postgres
+      QUERY_PGDATABASE: query_db
+      KAFKA_BROKER: kafka:9092
+      KAFKA_CLIENT_ID: projection-worker
+      KAFKA_GROUP_ID: projection-worker-group
+      KAFKA_TOPIC: user-events
+      KAFKAJS_NO_PARTITIONER_WARNING: 1
+    depends_on:
+      query-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+volumes:
+  command_db_data:
+  query_db_data:
